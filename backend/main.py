@@ -2,8 +2,9 @@
 import hashlib
 import hmac
 import os
+import time
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, Depends, Request, Header, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Depends, Request, Header, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, HttpUrl
@@ -26,7 +27,7 @@ from observability import get_container_metrics, get_recent_logs, stream_contain
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI(title="Mini-Render PaaS Control Plane", version="5.0.0")
+app = FastAPI(title="Mini-Render PaaS Control Plane", version="6.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -37,7 +38,13 @@ app.add_middleware(
 )
 
 WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "mini_paas_webhook_secret_123")
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "admin123")
+AUTH_SECRET = os.getenv("FERNET_KEY", "mini_paas_auth_secret_key").encode("utf-8")
 FRONTEND_INDEX = Path(__file__).resolve().parent.parent / "frontend" / "index.html"
+
+
+class LoginRequest(BaseModel):
+    password: str
 
 
 class DeployRequest(BaseModel):
@@ -48,6 +55,30 @@ class DeployRequest(BaseModel):
 
 class EnvVarsRequest(BaseModel):
     variables: dict[str, str]
+
+
+def _create_token(ttl_seconds: int = 86400) -> str:
+    expires = str(int(time.time()) + ttl_seconds)
+    sig = hmac.new(AUTH_SECRET, expires.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{expires}.{sig}"
+
+
+def _is_valid_token(token: str | None) -> bool:
+    if not token or "." not in token:
+        return False
+    expires_str, sig = token.split(".", 1)
+    if not expires_str.isdigit() or int(expires_str) < int(time.time()):
+        return False
+    expected = hmac.new(AUTH_SECRET, expires_str.encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, sig)
+
+
+def require_auth(authorization: str | None = Header(default=None)):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="Missing or invalid Authorization header")
+    token = authorization.split(" ", 1)[1].strip()
+    if not _is_valid_token(token):
+        raise HTTPException(status_code=401, detail="Invalid or expired session token")
 
 
 def _get_decrypted_env(db: Session, app_id: int) -> dict[str, str]:
@@ -131,7 +162,7 @@ def _execute_deployment(db: Session, app_name: str, repo_url: str, port: int | N
 
 @app.get("/")
 def health():
-    return {"status": "online", "phase": 5}
+    return {"status": "online", "phase": 6, "auth_enabled": True}
 
 
 @app.get("/dashboard")
@@ -139,7 +170,14 @@ def serve_dashboard():
     return FileResponse(FRONTEND_INDEX)
 
 
-@app.post("/deploy")
+@app.post("/auth/login")
+def login(payload: LoginRequest):
+    if not hmac.compare_digest(payload.password, ADMIN_PASSWORD):
+        raise HTTPException(status_code=401, detail="Invalid admin password")
+    return {"access_token": _create_token(), "token_type": "bearer"}
+
+
+@app.post("/deploy", dependencies=[Depends(require_auth)])
 def deploy_app(payload: DeployRequest, db: Session = Depends(get_db)):
     result = _execute_deployment(
         db=db,
@@ -150,7 +188,7 @@ def deploy_app(payload: DeployRequest, db: Session = Depends(get_db)):
     return {"status": "deployed", "details": result}
 
 
-@app.get("/apps")
+@app.get("/apps", dependencies=[Depends(require_auth)])
 def list_apps(db: Session = Depends(get_db)):
     apps = db.query(App).order_by(App.id.asc()).all()
     return [
@@ -166,7 +204,7 @@ def list_apps(db: Session = Depends(get_db)):
     ]
 
 
-@app.get("/apps/{app_name}")
+@app.get("/apps/{app_name}", dependencies=[Depends(require_auth)])
 def get_app_details(app_name: str, db: Session = Depends(get_db)):
     db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
     if not db_app:
@@ -198,7 +236,7 @@ def get_app_details(app_name: str, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/apps/{app_name}/env")
+@app.post("/apps/{app_name}/env", dependencies=[Depends(require_auth)])
 def set_env_vars(app_name: str, payload: EnvVarsRequest, db: Session = Depends(get_db)):
     db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
     if not db_app:
@@ -215,7 +253,7 @@ def set_env_vars(app_name: str, payload: EnvVarsRequest, db: Session = Depends(g
     }
 
 
-@app.get("/apps/{app_name}/env")
+@app.get("/apps/{app_name}/env", dependencies=[Depends(require_auth)])
 def list_env_vars(app_name: str, db: Session = Depends(get_db)):
     db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
     if not db_app:
@@ -231,7 +269,7 @@ def list_env_vars(app_name: str, db: Session = Depends(get_db)):
     }
 
 
-@app.get("/apps/{app_name}/databases")
+@app.get("/apps/{app_name}/databases", dependencies=[Depends(require_auth)])
 def get_app_databases(app_name: str, db: Session = Depends(get_db)):
     db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
     if not db_app:
@@ -239,7 +277,7 @@ def get_app_databases(app_name: str, db: Session = Depends(get_db)):
     return {"app_name": db_app.name, "databases": list_managed_databases(db_app.name)}
 
 
-@app.post("/apps/{app_name}/databases/{db_type}")
+@app.post("/apps/{app_name}/databases/{db_type}", dependencies=[Depends(require_auth)])
 def create_app_database(app_name: str, db_type: str, db: Session = Depends(get_db)):
     db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
     if not db_app:
@@ -261,7 +299,7 @@ def create_app_database(app_name: str, db_type: str, db: Session = Depends(get_d
     }
 
 
-@app.delete("/apps/{app_name}/databases/{db_type}")
+@app.delete("/apps/{app_name}/databases/{db_type}", dependencies=[Depends(require_auth)])
 def remove_app_database(app_name: str, db_type: str, db: Session = Depends(get_db)):
     db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
     if not db_app:
@@ -278,7 +316,7 @@ def remove_app_database(app_name: str, db_type: str, db: Session = Depends(get_d
     return {"status": "deleted", "db_type": db_type}
 
 
-@app.post("/apps/{app_name}/rollback/{target_version}")
+@app.post("/apps/{app_name}/rollback/{target_version}", dependencies=[Depends(require_auth)])
 def rollback_app(app_name: str, target_version: int, db: Session = Depends(get_db)):
     db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
     if not db_app:
@@ -318,7 +356,7 @@ def rollback_app(app_name: str, target_version: int, db: Session = Depends(get_d
     return {"status": "rolled_back", "details": result}
 
 
-@app.post("/apps/{app_name}/{action}")
+@app.post("/apps/{app_name}/{action}", dependencies=[Depends(require_auth)])
 def lifecycle_action(app_name: str, action: str, db: Session = Depends(get_db)):
     if action not in ("start", "stop", "restart", "delete"):
         raise HTTPException(status_code=400, detail="Action must be start, stop, restart, or delete")
@@ -347,7 +385,7 @@ def lifecycle_action(app_name: str, action: str, db: Session = Depends(get_db)):
     return {"app_name": db_app.name, "status": new_status}
 
 
-@app.get("/apps/{app_name}/metrics")
+@app.get("/apps/{app_name}/metrics", dependencies=[Depends(require_auth)])
 def app_metrics(app_name: str):
     try:
         return get_container_metrics(app_name)
@@ -355,7 +393,7 @@ def app_metrics(app_name: str):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-@app.get("/apps/{app_name}/logs")
+@app.get("/apps/{app_name}/logs", dependencies=[Depends(require_auth)])
 def app_logs(app_name: str, tail: int = 100):
     try:
         return {"app_name": app_name.lower().strip(), "logs": get_recent_logs(app_name, tail=tail)}
@@ -363,14 +401,17 @@ def app_logs(app_name: str, tail: int = 100):
         raise HTTPException(status_code=404, detail=str(exc))
 
 
-@app.get("/apps/{app_name}/build-logs")
+@app.get("/apps/{app_name}/build-logs", dependencies=[Depends(require_auth)])
 def app_build_logs(app_name: str):
     clean_name = app_name.lower().strip()
     return {"app_name": clean_name, "logs": BUILD_LOG_HISTORY.get(clean_name, [])}
 
 
 @app.websocket("/ws/logs/{app_name}")
-async def websocket_app_logs(websocket: WebSocket, app_name: str):
+async def websocket_app_logs(websocket: WebSocket, app_name: str, token: str | None = Query(default=None)):
+    if not _is_valid_token(token):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     try:
         await stream_container_logs(app_name, websocket)
@@ -382,7 +423,10 @@ async def websocket_app_logs(websocket: WebSocket, app_name: str):
 
 
 @app.websocket("/ws/builds/{app_name}")
-async def websocket_build_logs(websocket: WebSocket, app_name: str):
+async def websocket_build_logs(websocket: WebSocket, app_name: str, token: str | None = Query(default=None)):
+    if not _is_valid_token(token):
+        await websocket.close(code=1008)
+        return
     clean_name = app_name.lower().strip()
     await websocket.accept()
     loop = asyncio.get_running_loop()

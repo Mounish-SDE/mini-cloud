@@ -191,16 +191,50 @@
       display: none;
       z-index: 999;
     }
+    .auth-overlay {
+      position: fixed;
+      inset: 0;
+      background: rgba(6, 9, 15, 0.92);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 1000;
+    }
+    .auth-box {
+      width: 100%;
+      max-width: 380px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 26px;
+    }
   </style>
 </head>
 <body>
+  <div class="auth-overlay" id="authOverlay">
+    <div class="auth-box">
+      <div style="font-weight: 700; font-size: 1.2rem; margin-bottom: 6px;">Mini-Render PaaS</div>
+      <div style="color: var(--muted); font-size: 0.85rem; margin-bottom: 18px;">
+        Sign in with your Control Plane admin password.
+      </div>
+      <form id="loginForm">
+        <label>Admin Password (default: admin123)</label>
+        <input type="password" id="loginPassword" placeholder="Enter ADMIN_PASSWORD" required />
+        <button type="submit" class="btn-primary">Unlock Control Plane</button>
+      </form>
+      <div id="loginError" style="color: #fca5a5; font-size: 0.8rem; margin-top: 10px;"></div>
+    </div>
+  </div>
+
   <header>
     <div class="brand">
       <span>Mini-Render PaaS</span>
-      <span class="badge">Control Plane v5.0</span>
+      <span class="badge">Control Plane v6.0</span>
     </div>
-    <div style="font-size: 0.82rem; color: var(--muted);">
-      Traefik v3 + Docker + PostgreSQL + Managed DBs
+    <div style="display: flex; align-items: center; gap: 14px;">
+      <span style="font-size: 0.82rem; color: var(--muted);">Traefik v3 + Docker + PostgreSQL + Auth</span>
+      <button class="btn-sm" onclick="logout()">Logout</button>
     </div>
   </header>
 
@@ -340,11 +374,58 @@
   <script>
     const API_BASE = window.location.origin;
     const WS_BASE = API_BASE.replace(/^http/, "ws");
+    let authToken = localStorage.getItem("paas_token") || "";
     let selectedApp = null;
     let currentAppMeta = null;
     let activeLogTab = "runtime";
     let activeSocket = null;
     let metricsTimer = null;
+
+    function showAuthOverlay(show) {
+      document.getElementById("authOverlay").style.display = show ? "flex" : "none";
+    }
+
+    function logout() {
+      localStorage.removeItem("paas_token");
+      authToken = "";
+      if (activeSocket) activeSocket.close();
+      if (metricsTimer) clearInterval(metricsTimer);
+      showAuthOverlay(true);
+    }
+
+    async function apiFetch(path, options = {}) {
+      const headers = Object.assign({}, options.headers || {}, {
+        Authorization: `Bearer ${authToken}`
+      });
+      const res = await fetch(`${API_BASE}${path}`, Object.assign({}, options, { headers }));
+      if (res.status === 401) {
+        logout();
+        throw new Error("Session expired. Please log in.");
+      }
+      return res;
+    }
+
+    document.getElementById("loginForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const password = document.getElementById("loginPassword").value;
+      const errEl = document.getElementById("loginError");
+      errEl.textContent = "";
+      const res = await fetch(`${API_BASE}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.detail || "Login failed";
+        return;
+      }
+      authToken = data.access_token;
+      localStorage.setItem("paas_token", authToken);
+      document.getElementById("loginPassword").value = "";
+      showAuthOverlay(false);
+      loadApps();
+    });
 
     function showToast(msg) {
       const el = document.getElementById("toast");
@@ -364,7 +445,7 @@
     }
 
     async function loadApps() {
-      const res = await fetch(`${API_BASE}/apps`);
+      const res = await apiFetch("/apps");
       const apps = await res.json();
       const list = document.getElementById("appsList");
       if (!apps.length) {
@@ -404,7 +485,7 @@
 
     async function refreshAppDetails() {
       if (!selectedApp) return;
-      const res = await fetch(`${API_BASE}/apps/${selectedApp}`);
+      const res = await apiFetch(`/apps/${selectedApp}`);
       if (!res.ok) return;
       const data = await res.json();
       currentAppMeta = data;
@@ -432,7 +513,7 @@
 
     async function loadDatabases() {
       if (!selectedApp) return;
-      const res = await fetch(`${API_BASE}/apps/${selectedApp}/databases`);
+      const res = await apiFetch(`/apps/${selectedApp}/databases`);
       if (!res.ok) return;
       const data = await res.json();
       const tbody = document.getElementById("dbTable");
@@ -454,7 +535,7 @@
     async function provisionDatabase(dbType) {
       if (!selectedApp) return;
       showToast(`Provisioning isolated ${dbType.toUpperCase()} instance...`);
-      const res = await fetch(`${API_BASE}/apps/${selectedApp}/databases/${dbType}`, { method: "POST" });
+      const res = await apiFetch(`/apps/${selectedApp}/databases/${dbType}`, { method: "POST" });
       const data = await res.json();
       if (res.ok) {
         showToast(`${dbType.toUpperCase()} ready! ${data.injected_env_key} encrypted — click Redeploy Latest to connect.`);
@@ -468,7 +549,7 @@
     async function deleteDatabase(dbType) {
       if (!selectedApp) return;
       if (!confirm(`Delete ${dbType.toUpperCase()} and its persistent data volume?`)) return;
-      const res = await fetch(`${API_BASE}/apps/${selectedApp}/databases/${dbType}`, { method: "DELETE" });
+      const res = await apiFetch(`/apps/${selectedApp}/databases/${dbType}`, { method: "DELETE" });
       if (res.ok) {
         showToast(`Deleted managed ${dbType.toUpperCase()}.`);
         await loadDatabases();
@@ -478,7 +559,7 @@
 
     async function loadEnvVars() {
       if (!selectedApp) return;
-      const res = await fetch(`${API_BASE}/apps/${selectedApp}/env`);
+      const res = await apiFetch(`/apps/${selectedApp}/env`);
       const data = await res.json();
       const tbody = document.getElementById("envTable");
       if (!data.env_vars.length) {
@@ -505,11 +586,11 @@
         activeSocket.close();
         activeSocket = null;
       }
-      if (!selectedApp) return;
+      if (!selectedApp || !authToken) return;
       clearTerminal();
       const endpoint = activeLogTab === "runtime"
-        ? `${WS_BASE}/ws/logs/${selectedApp}`
-        : `${WS_BASE}/ws/builds/${selectedApp}`;
+        ? `${WS_BASE}/ws/logs/${selectedApp}?token=${encodeURIComponent(authToken)}`
+        : `${WS_BASE}/ws/builds/${selectedApp}?token=${encodeURIComponent(authToken)}`;
 
       activeSocket = new WebSocket(endpoint);
       activeSocket.onmessage = (event) => appendLog(event.data);
@@ -523,9 +604,9 @@
     }
 
     async function fetchMetrics() {
-      if (!selectedApp) return;
+      if (!selectedApp || !authToken) return;
       try {
-        const res = await fetch(`${API_BASE}/apps/${selectedApp}/metrics`);
+        const res = await apiFetch(`/apps/${selectedApp}/metrics`);
         if (!res.ok) return;
         const m = await res.json();
         document.getElementById("metricCpu").textContent = `${m.cpu_percent}%`;
@@ -552,7 +633,7 @@
       switchLogTab("build");
 
       try {
-        const res = await fetch(`${API_BASE}/deploy`, {
+        const res = await apiFetch("/deploy", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -578,7 +659,7 @@
       if (!currentAppMeta) return;
       switchLogTab("build");
       showToast(`Triggering zero-downtime redeploy for ${currentAppMeta.name}...`);
-      const res = await fetch(`${API_BASE}/deploy`, {
+      const res = await apiFetch("/deploy", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -600,7 +681,7 @@
     async function rollbackVersion(version) {
       if (!selectedApp) return;
       showToast(`Rolling back ${selectedApp} to v${version}...`);
-      const res = await fetch(`${API_BASE}/apps/${selectedApp}/rollback/${version}`, { method: "POST" });
+      const res = await apiFetch(`/apps/${selectedApp}/rollback/${version}`, { method: "POST" });
       const data = await res.json();
       if (res.ok) {
         showToast(`Rolled back to v${version} with zero downtime!`);
@@ -613,7 +694,7 @@
     async function controlApp(action) {
       if (!selectedApp) return;
       if (action === "delete" && !confirm(`Delete ${selectedApp} and all its containers/images/databases?`)) return;
-      const res = await fetch(`${API_BASE}/apps/${selectedApp}/${action}`, { method: "POST" });
+      const res = await apiFetch(`/apps/${selectedApp}/${action}`, { method: "POST" });
       const data = await res.json();
       if (res.ok) {
         showToast(`${selectedApp}: ${data.status}`);
@@ -635,7 +716,7 @@
       if (!selectedApp) return;
       const key = document.getElementById("envKey").value.trim();
       const val = document.getElementById("envVal").value;
-      const res = await fetch(`${API_BASE}/apps/${selectedApp}/env`, {
+      const res = await apiFetch(`/apps/${selectedApp}/env`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ variables: { [key]: val } })
@@ -648,7 +729,12 @@
       }
     });
 
-    loadApps();
+    if (authToken) {
+      showAuthOverlay(false);
+      loadApps();
+    } else {
+      showAuthOverlay(true);
+    }
   </script>
 </body>
 </html>
