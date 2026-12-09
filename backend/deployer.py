@@ -437,7 +437,7 @@ def backup_managed_database(app_name: str, db_type: str) -> dict:
     filename = f"{clean_app}_postgres_{timestamp}.sql"
     backup_path = BACKUPS_DIR / filename
 
-    exec_result = container.exec_run(f"pg_dump -U paas_user -d {clean_app}_db")
+    exec_result = container.exec_run(["sh", "-c", 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"'])
     if exec_result.exit_code != 0:
         raise RuntimeError(f"pg_dump failed: {exec_result.output.decode('utf-8', errors='replace')}")
 
@@ -461,6 +461,7 @@ def list_database_backups(app_name: str) -> list[dict]:
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
         })
     return results
+
 
 
 
