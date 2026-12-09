@@ -115,6 +115,7 @@ def _start_versioned_container(
     version: int,
     target_port: int,
     env_vars: dict[str, str] | None = None,
+    custom_domain: str | None = None,
 ):
     """
     Starts a new versioned container with auto-restart policy, verifies health,
@@ -217,6 +218,7 @@ def deploy_repository(
         version=version,
         target_port=target_port,
         env_vars=env_vars,
+        custom_domain=custom_domain,
     )
 
     return {
@@ -247,6 +249,7 @@ def rollback_to_version(
         version=target_version,
         target_port=target_port,
         env_vars=env_vars,
+        custom_domain=custom_domain,
     )
     return {
         "app_name": app_name,
@@ -423,7 +426,7 @@ def backup_managed_database(app_name: str, db_type: str) -> dict:
 
     container_name = f"paas_db_{clean_app}_postgres"
     try:
-        container = docker_client.containers.get(container_name)
+        container = client.containers.get(container_name)
     except docker.errors.NotFound:
         raise ValueError(f"Managed PostgreSQL container '{container_name}' not found.")
 
@@ -458,5 +461,6 @@ def list_database_backups(app_name: str) -> list[dict]:
             "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
         })
     return results
+
 
 
