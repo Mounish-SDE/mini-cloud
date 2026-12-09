@@ -1,40 +1,49 @@
-﻿# Mini-Render PaaS Control Plane (v6.0)
+﻿# Mini-Render PaaS (Control Plane v7.0)
 
-A self-hosted Platform-as-a-Service (PaaS) control plane built with **FastAPI**, **Docker**, **Traefik v3**, **PostgreSQL**, and **WebSockets**. Deploy public GitHub repositories with zero-downtime blue/green swaps, automatic subdomain routing, Fernet-encrypted secrets, real-time log streaming, live resource telemetry, 1-click managed databases, and admin authentication.
+A self-hosted, open-source **Platform-as-a-Service (PaaS)** control plane that turns any workstation or Linux server into a private cloud platform—automating GitHub repository builds, zero-downtime blue/green deployments, Traefik v3 reverse-proxy routing, managed databases, and real-time container observability.
 
-## Architecture
+---
 
-- **Edge & Dynamic Routing:** Traefik v3 discovers newly spawned containers over `paas_net` and routes `<app-name>.localhost` traffic automatically.
-- **Build & Container Engine:** Clones GitHub repositories, auto-detects Node.js (`package.json`) and Python (`requirements.txt`) runtimes (or uses an existing `Dockerfile`), enforces container resource caps (`0.5 vCPU`, `512 MB RAM`, `100 PIDs`), and applies `unless-stopped` restart policies.
-- **Zero-Downtime Deploys & Rollbacks:** Performs health-checked blue/green container swaps and stores versioned image history in PostgreSQL for 1-click rollbacks.
-- **Security & Auth:** Protects all control plane APIs, WebSockets, and the Web UI with HMAC-SHA256 signed Bearer tokens (`ADMIN_PASSWORD`), encrypts environment variables at rest with Fernet symmetric encryption, and verifies GitHub push webhooks with HMAC-SHA256.
-- **Observability:** Streams live container `stdout`/`stderr` and `docker build` output over WebSockets while polling live CPU, memory, and PID metrics.
-- **Managed Databases:** Provisions isolated PostgreSQL 16 and Redis 7 containers with persistent Docker volumes and automatically injects encrypted `DATABASE_URL` / `REDIS_URL` secrets.
+## Core Architecture & Features
 
-## Quick Start
+- **Zero-Config GitHub Deployments:** Automatically detects Python (`requirements.txt`), Node.js (`package.json`), or custom `Dockerfile` repositories, builds versioned Docker images (`paas-<app>:v<N>`), and deploys isolated containers via `docker-py`.
+- **Dynamic Reverse Proxy & Custom Domains (Traefik v3):** Routes traffic automatically to `<app>.localhost` (or wildcard subdomains in production) plus user-configured custom domains without manual proxy reloads.
+- **Zero-Downtime Blue/Green Swaps & 1-Click Rollbacks:** Verifies container health before shifting live traffic to new versions, keeping old containers alive on failure and supporting instant rollbacks to prior image tags.
+- **Strict Resource Governance (cgroups):** Enforces per-service container quotas (`0.5 vCPU`, `512 MB RAM`, `100 PIDs`) on an isolated `paas_net` bridge network to prevent noisy-neighbor host crashes.
+- **1-Click Managed Databases & `pg_dump` Backups:** Provisions isolated PostgreSQL 16 and Redis 7 instances with persistent volumes, auto-injects connection strings, and generates downloadable `.sql` snapshots.
+- **Fernet Secret Encryption & Auth:** Encrypts environment variables at rest using `cryptography.fernet` and secures dashboard/API routes with `HMAC-SHA256` Bearer tokens.
+- **Real-Time Observability:** Streams live build and runtime container logs over authenticated WebSockets (`/ws/builds/{app}`, `/ws/logs/{app}`) alongside live CPU, memory, and PID telemetry.
 
-1. **Start Infrastructure (Traefik + PostgreSQL):**
-   `docker compose up -d`
-2. **Configure Environment (`.env`):**
-   Set `DATABASE_URL`, `FERNET_KEY`, `WEBHOOK_SECRET`, and `ADMIN_PASSWORD` (defaults to `admin123`).
-3. **Run the Control Plane Backend:**
-   `cd backend && uvicorn main:app --reload --port 9000`
-4. **Open the Control Plane:**
-   - Web Dashboard: `http://127.0.0.1:9000/dashboard`
-   - API Docs (Swagger): `http://127.0.0.1:9000/docs`
-   - Traefik Dashboard: `http://localhost:8080`
+---
 
-## Core API Endpoints
+## Tech Stack
 
-- `POST /auth/login` — Exchange admin password for a signed Bearer token
-- `POST /deploy` — Clone, build, health-check, and deploy a GitHub repository
-- `GET /apps` — List all deployed services and active versions
-- `GET /apps/{app_name}` — Inspect deployment history and service metadata
-- `POST /apps/{app_name}/rollback/{version}` — Zero-downtime rollback to a previous image version
-- `POST /apps/{app_name}/{action}` — Lifecycle control (`start`, `stop`, `restart`, `delete`)
-- `POST /apps/{app_name}/env` — Encrypt and store environment variables
-- `POST /apps/{app_name}/databases/{db_type}` — Provision managed `postgres` or `redis` with auto-injected URL
-- `GET /apps/{app_name}/metrics` — Real-time CPU %, memory MB, and PID telemetry
-- `WS /ws/logs/{app_name}?token=...` — Authenticated live container log stream
-- `WS /ws/builds/{app_name}?token=...` — Authenticated live build and deployment log stream
-- `POST /webhooks/github/{app_name}` — HMAC-SHA256 verified auto-redeploy webhook
+- **Control Plane API:** Python, FastAPI, SQLAlchemy, WebSockets
+- **Container & Routing Engine:** Docker Engine (`docker-py`), Traefik v3
+- **Storage & Security:** PostgreSQL 16, Redis 7, Fernet Symmetric Encryption, HMAC-SHA256 Auth
+- **Frontend Dashboard:** Vanilla JS, HTML5, CSS3 (Dark Control-Plane UI)
+
+---
+
+## Quick Start (Local Development)
+
+### 1. Start Core Infrastructure (Traefik v3 + Control-Plane PostgreSQL)
+```bash
+docker compose up -d
+```
+
+### 2. Start the FastAPI Control Plane
+```bash
+python -m venv venv
+# Windows PowerShell:
+.\venv\Scripts\Activate.ps1
+# Linux/macOS:
+# source venv/bin/activate
+
+pip install -r backend/requirements.txt
+cd backend
+uvicorn main:app --reload --port 9000
+```
+
+### 3. Open the Control Plane Dashboard
+Navigate to **http://127.0.0.1:9000/dashboard**, unlock with the admin password (`admin123` by default), and deploy any public GitHub repository (e.g., `https://github.com/heroku/node-js-getting-started.git`).
