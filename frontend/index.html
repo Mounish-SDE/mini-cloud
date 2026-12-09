@@ -230,10 +230,10 @@
   <header>
     <div class="brand">
       <span>Mini-Render PaaS</span>
-      <span class="badge">Control Plane v6.0</span>
+      <span class="badge">Control Plane v7.0</span>
     </div>
     <div style="display: flex; align-items: center; gap: 14px;">
-      <span style="font-size: 0.82rem; color: var(--muted);">Traefik v3 + Docker + PostgreSQL + Auth</span>
+      <span style="font-size: 0.82rem; color: var(--muted);">Traefik v3 + Custom Domains + pg_dump + Auth</span>
       <button class="btn-sm" onclick="logout()">Logout</button>
     </div>
   </header>
@@ -281,6 +281,11 @@
             </div>
           </div>
 
+          <form id="domainForm" class="env-row" style="margin-bottom: 16px;">
+            <input type="text" id="customDomainInput" placeholder="Custom domain (e.g. api.myapp.local)" style="margin-bottom: 0;" />
+            <button type="submit" class="btn-sm" style="white-space: nowrap;">Save Domain</button>
+          </form>
+
           <div class="metrics-grid">
             <div class="metric-box">
               <div class="metric-label">CPU UTILIZATION (0.5 vCPU CAP)</div>
@@ -309,24 +314,25 @@
 
         <div class="card">
           <div class="top-bar" style="margin-bottom: 10px;">
-            <h2 style="margin-bottom: 0;">1-Click Managed Databases (Auto-Injected Secrets)</h2>
+            <h2 style="margin-bottom: 0;">1-Click Managed Databases & Snapshots</h2>
             <div class="actions">
               <button class="btn-sm" onclick="provisionDatabase('postgres')">+ Add PostgreSQL 16</button>
               <button class="btn-sm" onclick="provisionDatabase('redis')">+ Add Redis 7</button>
             </div>
           </div>
-          <table>
+          <table style="margin-bottom: 14px;">
             <thead>
               <tr>
                 <th>Engine</th>
                 <th>Container Host</th>
                 <th>Injected Secret</th>
                 <th>Status</th>
-                <th>Action</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody id="dbTable"></tbody>
           </table>
+          <div id="backupsSection"></div>
         </div>
 
         <div class="split-grid">
@@ -495,6 +501,7 @@
       urlEl.textContent = `${data.url} ↗`;
       urlEl.href = data.url;
       document.getElementById("detailRepo").textContent = data.repo_url;
+      document.getElementById("customDomainInput").value = data.custom_domain || "";
 
       const tbody = document.getElementById("deploymentsTable");
       tbody.innerHTML = data.deployments.map(d => `
@@ -511,6 +518,24 @@
       `).join("");
     }
 
+    document.getElementById("domainForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!selectedApp) return;
+      const customDomain = document.getElementById("customDomainInput").value.trim();
+      const res = await apiFetch(`/apps/${selectedApp}/domain`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ custom_domain: customDomain || null })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(data.custom_domain ? `Domain ${data.custom_domain} saved! Redeploy to route traffic.` : "Custom domain cleared.");
+        refreshAppDetails();
+      } else {
+        showToast(`Error: ${data.detail}`);
+      }
+    });
+
     async function loadDatabases() {
       if (!selectedApp) return;
       const res = await apiFetch(`/apps/${selectedApp}/databases`);
@@ -519,17 +544,55 @@
       const tbody = document.getElementById("dbTable");
       if (!data.databases.length) {
         tbody.innerHTML = `<tr><td colspan="5" style="color: var(--muted);">No managed databases provisioned yet.</td></tr>`;
-        return;
+      } else {
+        tbody.innerHTML = data.databases.map(db => `
+          <tr>
+            <td><strong>${db.db_type.toUpperCase()}</strong></td>
+            <td style="font-family: var(--mono); font-size: 0.78rem;">${db.container_name}</td>
+            <td style="font-family: var(--mono); color: #a5b4fc;">${db.env_key}</td>
+            <td><span class="dot ${db.status}"></span>${db.status}</td>
+            <td class="actions">
+              ${db.db_type === "postgres" ? `<button class="btn-sm" onclick="backupDatabase('postgres')">Backup (.sql)</button>` : ""}
+              <button class="btn-sm btn-danger" onclick="deleteDatabase('${db.db_type}')">Delete</button>
+            </td>
+          </tr>
+        `).join("");
       }
-      tbody.innerHTML = data.databases.map(db => `
-        <tr>
-          <td><strong>${db.db_type.toUpperCase()}</strong></td>
-          <td style="font-family: var(--mono); font-size: 0.78rem;">${db.container_name}</td>
-          <td style="font-family: var(--mono); color: #a5b4fc;">${db.env_key}</td>
-          <td><span class="dot ${db.status}"></span>${db.status}</td>
-          <td><button class="btn-sm btn-danger" onclick="deleteDatabase('${db.db_type}')">Delete</button></td>
-        </tr>
-      `).join("");
+
+      const bSec = document.getElementById("backupsSection");
+      if (data.backups && data.backups.length) {
+        bSec.innerHTML = `
+          <div style="font-size: 0.78rem; color: var(--muted); margin-bottom: 6px;">SAVED POSTGRESQL SNAPSHOTS</div>
+          <table>
+            <tbody>
+              ${data.backups.map(b => `
+                <tr>
+                  <td style="font-family: var(--mono); font-size: 0.78rem;">${b.filename}</td>
+                  <td style="color: var(--muted);">${b.size_kb} KB • ${b.created_at}</td>
+                  <td style="text-align: right;">
+                    <a class="app-link" href="${API_BASE}/backups/${encodeURIComponent(b.filename)}?token=${encodeURIComponent(authToken)}" download>Download .sql ↓</a>
+                  </td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+      } else {
+        bSec.innerHTML = "";
+      }
+    }
+
+    async function backupDatabase(dbType) {
+      if (!selectedApp) return;
+      showToast("Running pg_dump snapshot...");
+      const res = await apiFetch(`/apps/${selectedApp}/databases/${dbType}/backup`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(`Snapshot saved: ${data.backup.filename} (${data.backup.size_kb} KB)`);
+        loadDatabases();
+      } else {
+        showToast(`Backup failed: ${data.detail}`);
+      }
     }
 
     async function provisionDatabase(dbType) {

@@ -6,6 +6,9 @@ import stat
 import subprocess
 import time
 from pathlib import Path
+
+BACKUPS_DIR = Path(__file__).resolve().parent.parent / "backups"
+BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
 import docker
 
 client = docker.from_env()
@@ -132,7 +135,7 @@ def _start_versioned_container(
 
     labels = {
         "traefik.enable": "true",
-        f"traefik.http.routers.{app_name}.rule": f"Host(`{app_name}.localhost`)",
+        f"traefik.http.routers.{app_name}.rule": f"Host(`{app_name}.localhost`) || Host(`{custom_domain}`)" if custom_domain else f"Host(`{app_name}.localhost`)",
         f"traefik.http.routers.{app_name}.entrypoints": "web",
         f"traefik.http.services.{app_name}.loadbalancer.server.port": str(target_port),
     }
@@ -176,6 +179,7 @@ def deploy_repository(
     version: int,
     port: int | None = None,
     env_vars: dict[str, str] | None = None,
+    custom_domain: str | None = None,
 ) -> dict:
     app_name = app_name.lower().strip()
     BUILD_LOG_HISTORY[app_name] = []
@@ -231,6 +235,7 @@ def rollback_to_version(
     target_version: int,
     target_port: int,
     env_vars: dict[str, str] | None = None,
+    custom_domain: str | None = None,
 ) -> dict:
     """1-click rollback using an existing versioned Docker image."""
     app_name = app_name.lower().strip()
@@ -408,3 +413,50 @@ def delete_managed_database(app_name: str, db_type: str) -> str:
         pass
 
     return "deleted"
+
+
+def backup_managed_database(app_name: str, db_type: str) -> dict:
+    clean_app = app_name.lower().strip()
+    clean_db = db_type.lower().strip()
+    if clean_db != "postgres":
+        raise ValueError("1-click SQL snapshots are supported for PostgreSQL databases.")
+
+    container_name = f"paas_db_{clean_app}_postgres"
+    try:
+        container = docker_client.containers.get(container_name)
+    except docker.errors.NotFound:
+        raise ValueError(f"Managed PostgreSQL container '{container_name}' not found.")
+
+    if container.status != "running":
+        raise ValueError("PostgreSQL container must be running to create a backup.")
+
+    timestamp = time.strftime("%Y%m%d_%H%M%S")
+    filename = f"{clean_app}_postgres_{timestamp}.sql"
+    backup_path = BACKUPS_DIR / filename
+
+    exec_result = container.exec_run(f"pg_dump -U paas_user -d {clean_app}_db")
+    if exec_result.exit_code != 0:
+        raise RuntimeError(f"pg_dump failed: {exec_result.output.decode('utf-8', errors='replace')}")
+
+    backup_path.write_bytes(exec_result.output)
+    size_kb = round(backup_path.stat().st_size / 1024, 2)
+    return {
+        "filename": filename,
+        "size_kb": size_kb,
+        "created_at": timestamp,
+    }
+
+
+def list_database_backups(app_name: str) -> list[dict]:
+    clean_app = app_name.lower().strip()
+    results = []
+    for file in sorted(BACKUPS_DIR.glob(f"{clean_app}_postgres_*.sql"), reverse=True):
+        stat = file.stat()
+        results.append({
+            "filename": file.name,
+            "size_kb": round(stat.st_size / 1024, 2),
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+        })
+    return results
+
+

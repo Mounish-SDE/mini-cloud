@@ -2,12 +2,14 @@
 import hashlib
 import hmac
 import os
+import re
 import time
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Depends, Request, Header, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, HttpUrl
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from database import engine, Base, get_db
@@ -20,14 +22,19 @@ from deployer import (
     provision_managed_database,
     list_managed_databases,
     delete_managed_database,
+    backup_managed_database,
+    list_database_backups,
+    BACKUPS_DIR,
     BUILD_LOG_HISTORY,
     BUILD_SUBSCRIBERS,
 )
 from observability import get_container_metrics, get_recent_logs, stream_container_logs
 
 Base.metadata.create_all(bind=engine)
+with engine.begin() as conn:
+    conn.execute(text("ALTER TABLE apps ADD COLUMN IF NOT EXISTS custom_domain VARCHAR UNIQUE;"))
 
-app = FastAPI(title="Mini-Render PaaS Control Plane", version="6.0.0")
+app = FastAPI(title="Mini-Render PaaS Control Plane", version="7.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -55,6 +62,10 @@ class DeployRequest(BaseModel):
 
 class EnvVarsRequest(BaseModel):
     variables: dict[str, str]
+
+
+class DomainRequest(BaseModel):
+    custom_domain: str | None = None
 
 
 def _create_token(ttl_seconds: int = 86400) -> str:
@@ -125,6 +136,7 @@ def _execute_deployment(db: Session, app_name: str, repo_url: str, port: int | N
             version=next_version,
             port=db_app.port,
             env_vars=env_dict,
+            custom_domain=db_app.custom_domain,
         )
     except Exception as exc:
         failed_dep = Deployment(
@@ -162,7 +174,7 @@ def _execute_deployment(db: Session, app_name: str, repo_url: str, port: int | N
 
 @app.get("/")
 def health():
-    return {"status": "online", "phase": 6, "auth_enabled": True}
+    return {"status": "online", "phase": 7, "version": "7.0.0", "auth_enabled": True}
 
 
 @app.get("/dashboard")
@@ -196,6 +208,7 @@ def list_apps(db: Session = Depends(get_db)):
             "id": a.id,
             "name": a.name,
             "repo_url": a.repo_url,
+            "custom_domain": a.custom_domain,
             "current_version": a.current_version,
             "status": a.status,
             "url": f"http://{a.name}.localhost",
@@ -220,6 +233,7 @@ def get_app_details(app_name: str, db: Session = Depends(get_db)):
         "name": db_app.name,
         "repo_url": db_app.repo_url,
         "port": db_app.port,
+        "custom_domain": db_app.custom_domain,
         "current_version": db_app.current_version,
         "status": db_app.status,
         "url": f"http://{db_app.name}.localhost",
@@ -233,6 +247,34 @@ def get_app_details(app_name: str, db: Session = Depends(get_db)):
             }
             for d in deployments
         ],
+    }
+
+
+@app.post("/apps/{app_name}/domain", dependencies=[Depends(require_auth)])
+def update_custom_domain(app_name: str, payload: DomainRequest, db: Session = Depends(get_db)):
+    db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
+    if not db_app:
+        raise HTTPException(status_code=404, detail="App not found")
+
+    raw_domain = (payload.custom_domain or "").strip().lower()
+    if not raw_domain:
+        db_app.custom_domain = None
+        db.commit()
+        return {"app_name": db_app.name, "custom_domain": None}
+
+    if not re.match(r"^[a-z0-9.-]+\.[a-z]{2,}$", raw_domain):
+        raise HTTPException(status_code=400, detail="Enter a valid hostname (e.g. api.myapp.local)")
+
+    conflict = db.query(App).filter(App.custom_domain == raw_domain, App.id != db_app.id).first()
+    if conflict:
+        raise HTTPException(status_code=409, detail="Domain already assigned to another service")
+
+    db_app.custom_domain = raw_domain
+    db.commit()
+    return {
+        "app_name": db_app.name,
+        "custom_domain": raw_domain,
+        "note": "Redeploy or rollback to activate the Traefik Host() rule on the live container.",
     }
 
 
@@ -274,7 +316,11 @@ def get_app_databases(app_name: str, db: Session = Depends(get_db)):
     db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
     if not db_app:
         raise HTTPException(status_code=404, detail="App not found")
-    return {"app_name": db_app.name, "databases": list_managed_databases(db_app.name)}
+    return {
+        "app_name": db_app.name,
+        "databases": list_managed_databases(db_app.name),
+        "backups": list_database_backups(db_app.name),
+    }
 
 
 @app.post("/apps/{app_name}/databases/{db_type}", dependencies=[Depends(require_auth)])
@@ -297,6 +343,29 @@ def create_app_database(app_name: str, db_type: str, db: Session = Depends(get_d
         "container_name": info["container_name"],
         "injected_env_key": info["env_key"],
     }
+
+
+@app.post("/apps/{app_name}/databases/{db_type}/backup", dependencies=[Depends(require_auth)])
+def create_database_backup(app_name: str, db_type: str, db: Session = Depends(get_db)):
+    db_app = db.query(App).filter(App.name == app_name.lower().strip()).first()
+    if not db_app:
+        raise HTTPException(status_code=404, detail="App not found")
+    try:
+        snapshot = backup_managed_database(db_app.name, db_type)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"status": "backed_up", "backup": snapshot}
+
+
+@app.get("/backups/{filename}")
+def download_backup(filename: str, token: str | None = Query(default=None)):
+    if not _is_valid_token(token):
+        raise HTTPException(status_code=401, detail="Invalid or expired session token")
+    safe_name = Path(filename).name
+    target = BACKUPS_DIR / safe_name
+    if not target.exists():
+        raise HTTPException(status_code=404, detail="Backup file not found")
+    return FileResponse(target, filename=safe_name, media_type="application/sql")
 
 
 @app.delete("/apps/{app_name}/databases/{db_type}", dependencies=[Depends(require_auth)])
@@ -339,6 +408,7 @@ def rollback_app(app_name: str, target_version: int, db: Session = Depends(get_d
             target_version=target_version,
             target_port=db_app.port or 8000,
             env_vars=env_dict,
+            custom_domain=db_app.custom_domain,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
