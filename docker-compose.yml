@@ -1,0 +1,39 @@
+services:
+  traefik:
+    image: traefik:latest
+    container_name: paas_traefik
+    command:
+      - "--api.insecure=true"
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--providers.docker.network=paas_net"
+      - "--entrypoints.web.address=:80"
+    ports:
+      - "80:80"       # Routes http://<app>.localhost
+      - "8080:8080"   # Traefik dashboard at http://localhost:8080
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - paas_net
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: paas_postgres
+    environment:
+      POSTGRES_USER: paas_admin
+      POSTGRES_PASSWORD: paas_secret_password
+      POSTGRES_DB: paas_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - paas_net
+
+networks:
+  paas_net:
+    name: paas_net
+    driver: bridge
+
+volumes:
+  postgres_data:

@@ -1,0 +1,654 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mini-Render PaaS Control Plane</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #111827;
+      --panel-2: #161f32;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #6366f1;
+      --accent-hover: #4f46e5;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --mono: "Cascadia Code", "Fira Code", Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 28px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; font-weight: 700; font-size: 1.15rem; }
+    .badge {
+      font-size: 0.72rem;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(99, 102, 241, 0.18);
+      color: #a5b4fc;
+      border: 1px solid rgba(99, 102, 241, 0.4);
+    }
+    .container {
+      display: grid;
+      grid-template-columns: 320px 1fr;
+      gap: 20px;
+      max-width: 1440px;
+      margin: 24px auto;
+      padding: 0 24px;
+    }
+    @media (max-width: 960px) {
+      .container { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 18px;
+    }
+    .card h2 {
+      font-size: 0.92rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin-bottom: 14px;
+    }
+    label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 5px; }
+    input {
+      width: 100%;
+      padding: 9px 12px;
+      margin-bottom: 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.88rem;
+    }
+    input:focus { outline: none; border-color: var(--accent); }
+    button {
+      cursor: pointer;
+      border: none;
+      border-radius: 6px;
+      padding: 9px 14px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      transition: 0.15s ease;
+    }
+    .btn-primary { background: var(--accent); color: white; width: 100%; }
+    .btn-primary:hover { background: var(--accent-hover); }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-sm { padding: 6px 11px; font-size: 0.78rem; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); }
+    .btn-sm:hover { border-color: var(--accent); }
+    .btn-danger { background: rgba(239, 68, 68, 0.15); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.35); }
+    .btn-danger:hover { background: rgba(239, 68, 68, 0.28); }
+    .app-item {
+      padding: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      margin-bottom: 10px;
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .app-item.active { border-color: var(--accent); background: rgba(99, 102, 241, 0.12); }
+    .dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      margin-right: 6px;
+    }
+    .dot.running { background: var(--green); box-shadow: 0 0 8px var(--green); }
+    .dot.stopped, .dot.exited { background: var(--amber); }
+    .dot.failed { background: var(--red); }
+    .top-bar {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .app-title { font-size: 1.4rem; font-weight: 700; }
+    .app-link { color: #818cf8; text-decoration: none; font-size: 0.88rem; }
+    .app-link:hover { text-decoration: underline; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .metric-box {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .metric-label { font-size: 0.76rem; color: var(--muted); margin-bottom: 6px; }
+    .metric-val { font-size: 1.35rem; font-weight: 700; font-family: var(--mono); }
+    .bar-bg {
+      height: 6px;
+      background: var(--bg);
+      border-radius: 999px;
+      margin-top: 8px;
+      overflow: hidden;
+    }
+    .bar-fill { height: 100%; background: var(--accent); width: 0%; transition: width 0.3s ease; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 10px; }
+    .tab.active { background: var(--accent); color: white; border-color: var(--accent); }
+    .terminal {
+      background: #06090f;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      height: 290px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      line-height: 1.5;
+      color: #d1d5db;
+      white-space: pre-wrap;
+    }
+    .split-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 18px;
+    }
+    @media (max-width: 1150px) {
+      .split-grid { grid-template-columns: 1fr; }
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
+    th, td { text-align: left; padding: 9px 8px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .env-row { display: flex; gap: 8px; }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--panel-2);
+      border: 1px solid var(--accent);
+      padding: 11px 16px;
+      border-radius: 8px;
+      font-size: 0.85rem;
+      display: none;
+      z-index: 999;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>Mini-Render PaaS</span>
+      <span class="badge">Control Plane v5.0</span>
+    </div>
+    <div style="font-size: 0.82rem; color: var(--muted);">
+      Traefik v3 + Docker + PostgreSQL + Managed DBs
+    </div>
+  </header>
+
+  <div class="container">
+    <div>
+      <div class="card">
+        <h2>Deploy New Service</h2>
+        <form id="deployForm">
+          <label>Service Name (subdomain)</label>
+          <input type="text" id="deployName" placeholder="e.g. my-api" required />
+          <label>Public GitHub Repository URL</label>
+          <input type="url" id="deployRepo" placeholder="https://github.com/user/repo.git" required />
+          <label>Custom Port (optional)</label>
+          <input type="number" id="deployPort" placeholder="Auto-detect (3000 / 8000)" />
+          <button type="submit" class="btn-primary" id="deployBtn">Deploy Service</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2>Deployed Services</h2>
+        <div id="appsList">Loading services...</div>
+      </div>
+    </div>
+
+    <div id="workspace">
+      <div class="card" id="emptyState" style="text-align: center; padding: 48px 20px; color: var(--muted);">
+        Select a deployed service on the left or deploy a new GitHub repository to begin.
+      </div>
+
+      <div id="appDetail" style="display: none;">
+        <div class="card">
+          <div class="top-bar">
+            <div>
+              <div class="app-title" id="detailTitle">app-name</div>
+              <a class="app-link" id="detailUrl" href="#" target="_blank">http://app.localhost ↗</a>
+              <span style="color: var(--muted); font-size: 0.8rem; margin-left: 10px;" id="detailRepo"></span>
+            </div>
+            <div class="actions">
+              <button class="btn-sm" onclick="redeployCurrent()">Redeploy Latest</button>
+              <button class="btn-sm" onclick="controlApp('start')">Start</button>
+              <button class="btn-sm" onclick="controlApp('stop')">Stop</button>
+              <button class="btn-sm" onclick="controlApp('restart')">Restart</button>
+              <button class="btn-sm btn-danger" onclick="controlApp('delete')">Delete</button>
+            </div>
+          </div>
+
+          <div class="metrics-grid">
+            <div class="metric-box">
+              <div class="metric-label">CPU UTILIZATION (0.5 vCPU CAP)</div>
+              <div class="metric-val" id="metricCpu">0.00%</div>
+              <div class="bar-bg"><div class="bar-fill" id="barCpu"></div></div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">MEMORY USAGE (512 MB CAP)</div>
+              <div class="metric-val" id="metricMem">0.0 MB</div>
+              <div class="bar-bg"><div class="bar-fill" id="barMem"></div></div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-label">ACTIVE PROCESSES (100 PID CAP)</div>
+              <div class="metric-val" id="metricPids">0</div>
+              <div class="bar-bg"><div class="bar-fill" id="barPids"></div></div>
+            </div>
+          </div>
+
+          <div class="tabs">
+            <button class="btn-sm tab active" id="tabRuntime" onclick="switchLogTab('runtime')">Live Container Logs</button>
+            <button class="btn-sm tab" id="tabBuild" onclick="switchLogTab('build')">Build & Deploy Logs</button>
+            <button class="btn-sm" style="margin-left: auto;" onclick="clearTerminal()">Clear</button>
+          </div>
+          <div class="terminal" id="logTerminal">Connecting to stream...</div>
+        </div>
+
+        <div class="card">
+          <div class="top-bar" style="margin-bottom: 10px;">
+            <h2 style="margin-bottom: 0;">1-Click Managed Databases (Auto-Injected Secrets)</h2>
+            <div class="actions">
+              <button class="btn-sm" onclick="provisionDatabase('postgres')">+ Add PostgreSQL 16</button>
+              <button class="btn-sm" onclick="provisionDatabase('redis')">+ Add Redis 7</button>
+            </div>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Engine</th>
+                <th>Container Host</th>
+                <th>Injected Secret</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="dbTable"></tbody>
+          </table>
+        </div>
+
+        <div class="split-grid">
+          <div class="card">
+            <h2>Deployment History & 1-Click Rollback</h2>
+            <table>
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Image Tag</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody id="deploymentsTable"></tbody>
+            </table>
+          </div>
+
+          <div class="card">
+            <h2>Encrypted Environment Variables (Fernet)</h2>
+            <form id="envForm" style="margin-bottom: 14px;">
+              <div class="env-row">
+                <input type="text" id="envKey" placeholder="KEY (e.g. API_KEY)" required />
+                <input type="password" id="envVal" placeholder="Secret value" required />
+              </div>
+              <button type="submit" class="btn-primary">Encrypt & Save Secret</button>
+            </form>
+            <table>
+              <thead>
+                <tr>
+                  <th>Key</th>
+                  <th>Stored Ciphertext (PostgreSQL)</th>
+                </tr>
+              </thead>
+              <tbody id="envTable"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const API_BASE = window.location.origin;
+    const WS_BASE = API_BASE.replace(/^http/, "ws");
+    let selectedApp = null;
+    let currentAppMeta = null;
+    let activeLogTab = "runtime";
+    let activeSocket = null;
+    let metricsTimer = null;
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.style.display = "block";
+      setTimeout(() => { el.style.display = "none"; }, 3800);
+    }
+
+    function appendLog(line) {
+      const term = document.getElementById("logTerminal");
+      term.textContent += (term.textContent ? "\n" : "") + line;
+      term.scrollTop = term.scrollHeight;
+    }
+
+    function clearTerminal() {
+      document.getElementById("logTerminal").textContent = "";
+    }
+
+    async function loadApps() {
+      const res = await fetch(`${API_BASE}/apps`);
+      const apps = await res.json();
+      const list = document.getElementById("appsList");
+      if (!apps.length) {
+        list.innerHTML = `<div style="color: var(--muted); font-size: 0.85rem;">No apps deployed yet.</div>`;
+        return;
+      }
+      list.innerHTML = apps.map(app => `
+        <div class="app-item ${selectedApp === app.name ? "active" : ""}" onclick="selectApp('${app.name}')">
+          <div>
+            <div style="font-weight: 600;">
+              <span class="dot ${app.status}"></span>${app.name}
+            </div>
+            <div style="font-size: 0.76rem; color: var(--muted); margin-top: 3px;">
+              v${app.current_version} • ${app.status}
+            </div>
+          </div>
+          <span style="color: var(--muted); font-size: 0.85rem;">→</span>
+        </div>
+      `).join("");
+
+      if (!selectedApp && apps.length > 0) {
+        selectApp(apps[0].name);
+      }
+    }
+
+    async function selectApp(appName) {
+      selectedApp = appName;
+      document.getElementById("emptyState").style.display = "none";
+      document.getElementById("appDetail").style.display = "block";
+      await refreshAppDetails();
+      await loadDatabases();
+      await loadEnvVars();
+      loadApps();
+      connectLogSocket();
+      startMetricsPolling();
+    }
+
+    async function refreshAppDetails() {
+      if (!selectedApp) return;
+      const res = await fetch(`${API_BASE}/apps/${selectedApp}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      currentAppMeta = data;
+
+      document.getElementById("detailTitle").textContent = `${data.name} (v${data.current_version})`;
+      const urlEl = document.getElementById("detailUrl");
+      urlEl.textContent = `${data.url} ↗`;
+      urlEl.href = data.url;
+      document.getElementById("detailRepo").textContent = data.repo_url;
+
+      const tbody = document.getElementById("deploymentsTable");
+      tbody.innerHTML = data.deployments.map(d => `
+        <tr>
+          <td><strong>v${d.version}</strong></td>
+          <td style="font-family: var(--mono); font-size: 0.78rem;">${d.image_tag}</td>
+          <td>${d.status}</td>
+          <td>
+            ${d.status !== "active" && d.status !== "failed"
+              ? `<button class="btn-sm" onclick="rollbackVersion(${d.version})">Rollback</button>`
+              : `<span style="color: var(--muted); font-size: 0.78rem;">—</span>`}
+          </td>
+        </tr>
+      `).join("");
+    }
+
+    async function loadDatabases() {
+      if (!selectedApp) return;
+      const res = await fetch(`${API_BASE}/apps/${selectedApp}/databases`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const tbody = document.getElementById("dbTable");
+      if (!data.databases.length) {
+        tbody.innerHTML = `<tr><td colspan="5" style="color: var(--muted);">No managed databases provisioned yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = data.databases.map(db => `
+        <tr>
+          <td><strong>${db.db_type.toUpperCase()}</strong></td>
+          <td style="font-family: var(--mono); font-size: 0.78rem;">${db.container_name}</td>
+          <td style="font-family: var(--mono); color: #a5b4fc;">${db.env_key}</td>
+          <td><span class="dot ${db.status}"></span>${db.status}</td>
+          <td><button class="btn-sm btn-danger" onclick="deleteDatabase('${db.db_type}')">Delete</button></td>
+        </tr>
+      `).join("");
+    }
+
+    async function provisionDatabase(dbType) {
+      if (!selectedApp) return;
+      showToast(`Provisioning isolated ${dbType.toUpperCase()} instance...`);
+      const res = await fetch(`${API_BASE}/apps/${selectedApp}/databases/${dbType}`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(`${dbType.toUpperCase()} ready! ${data.injected_env_key} encrypted — click Redeploy Latest to connect.`);
+        await loadDatabases();
+        await loadEnvVars();
+      } else {
+        showToast(`Failed: ${data.detail}`);
+      }
+    }
+
+    async function deleteDatabase(dbType) {
+      if (!selectedApp) return;
+      if (!confirm(`Delete ${dbType.toUpperCase()} and its persistent data volume?`)) return;
+      const res = await fetch(`${API_BASE}/apps/${selectedApp}/databases/${dbType}`, { method: "DELETE" });
+      if (res.ok) {
+        showToast(`Deleted managed ${dbType.toUpperCase()}.`);
+        await loadDatabases();
+        await loadEnvVars();
+      }
+    }
+
+    async function loadEnvVars() {
+      if (!selectedApp) return;
+      const res = await fetch(`${API_BASE}/apps/${selectedApp}/env`);
+      const data = await res.json();
+      const tbody = document.getElementById("envTable");
+      if (!data.env_vars.length) {
+        tbody.innerHTML = `<tr><td colspan="2" style="color: var(--muted);">No secrets stored yet.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = data.env_vars.map(v => `
+        <tr>
+          <td style="font-family: var(--mono);">${v.key}</td>
+          <td style="font-family: var(--mono); color: var(--muted);">${v.encrypted_preview}</td>
+        </tr>
+      `).join("");
+    }
+
+    function switchLogTab(tab) {
+      activeLogTab = tab;
+      document.getElementById("tabRuntime").classList.toggle("active", tab === "runtime");
+      document.getElementById("tabBuild").classList.toggle("active", tab === "build");
+      connectLogSocket();
+    }
+
+    function connectLogSocket() {
+      if (activeSocket) {
+        activeSocket.close();
+        activeSocket = null;
+      }
+      if (!selectedApp) return;
+      clearTerminal();
+      const endpoint = activeLogTab === "runtime"
+        ? `${WS_BASE}/ws/logs/${selectedApp}`
+        : `${WS_BASE}/ws/builds/${selectedApp}`;
+
+      activeSocket = new WebSocket(endpoint);
+      activeSocket.onmessage = (event) => appendLog(event.data);
+      activeSocket.onerror = () => appendLog("[stream] Waiting for active container or build...");
+    }
+
+    function startMetricsPolling() {
+      if (metricsTimer) clearInterval(metricsTimer);
+      fetchMetrics();
+      metricsTimer = setInterval(fetchMetrics, 3000);
+    }
+
+    async function fetchMetrics() {
+      if (!selectedApp) return;
+      try {
+        const res = await fetch(`${API_BASE}/apps/${selectedApp}/metrics`);
+        if (!res.ok) return;
+        const m = await res.json();
+        document.getElementById("metricCpu").textContent = `${m.cpu_percent}%`;
+        document.getElementById("barCpu").style.width = `${Math.min(m.cpu_percent, 100)}%`;
+        document.getElementById("metricMem").textContent = `${m.memory_mb} / ${m.memory_limit_mb} MB`;
+        document.getElementById("barMem").style.width = `${Math.min(m.memory_percent, 100)}%`;
+        document.getElementById("metricPids").textContent = `${m.pids} / 100`;
+        document.getElementById("barPids").style.width = `${Math.min(m.pids, 100)}%`;
+      } catch (_) {}
+    }
+
+    document.getElementById("deployForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const appName = document.getElementById("deployName").value.trim().toLowerCase();
+      const repoUrl = document.getElementById("deployRepo").value.trim();
+      const portVal = document.getElementById("deployPort").value;
+      const btn = document.getElementById("deployBtn");
+
+      btn.disabled = true;
+      btn.textContent = "Building & Deploying...";
+      selectedApp = appName;
+      document.getElementById("emptyState").style.display = "none";
+      document.getElementById("appDetail").style.display = "block";
+      switchLogTab("build");
+
+      try {
+        const res = await fetch(`${API_BASE}/deploy`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            app_name: appName,
+            repo_url: repoUrl,
+            port: portVal ? parseInt(portVal, 10) : null
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || "Deployment failed");
+        showToast(`Deployed ${appName} v${data.details.version}!`);
+        await selectApp(appName);
+        switchLogTab("runtime");
+      } catch (err) {
+        showToast(`Error: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Deploy Service";
+      }
+    });
+
+    async function redeployCurrent() {
+      if (!currentAppMeta) return;
+      switchLogTab("build");
+      showToast(`Triggering zero-downtime redeploy for ${currentAppMeta.name}...`);
+      const res = await fetch(`${API_BASE}/deploy`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          app_name: currentAppMeta.name,
+          repo_url: currentAppMeta.repo_url,
+          port: currentAppMeta.port
+        })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(`Live on v${data.details.version}!`);
+        await selectApp(currentAppMeta.name);
+        switchLogTab("runtime");
+      } else {
+        showToast(`Redeploy failed: ${data.detail}`);
+      }
+    }
+
+    async function rollbackVersion(version) {
+      if (!selectedApp) return;
+      showToast(`Rolling back ${selectedApp} to v${version}...`);
+      const res = await fetch(`${API_BASE}/apps/${selectedApp}/rollback/${version}`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(`Rolled back to v${version} with zero downtime!`);
+        await selectApp(selectedApp);
+      } else {
+        showToast(`Rollback failed: ${data.detail}`);
+      }
+    }
+
+    async function controlApp(action) {
+      if (!selectedApp) return;
+      if (action === "delete" && !confirm(`Delete ${selectedApp} and all its containers/images/databases?`)) return;
+      const res = await fetch(`${API_BASE}/apps/${selectedApp}/${action}`, { method: "POST" });
+      const data = await res.json();
+      if (res.ok) {
+        showToast(`${selectedApp}: ${data.status}`);
+        if (action === "delete") {
+          selectedApp = null;
+          document.getElementById("appDetail").style.display = "none";
+          document.getElementById("emptyState").style.display = "block";
+        } else {
+          await refreshAppDetails();
+        }
+        loadApps();
+      } else {
+        showToast(`Action failed: ${data.detail}`);
+      }
+    }
+
+    document.getElementById("envForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!selectedApp) return;
+      const key = document.getElementById("envKey").value.trim();
+      const val = document.getElementById("envVal").value;
+      const res = await fetch(`${API_BASE}/apps/${selectedApp}/env`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ variables: { [key]: val } })
+      });
+      if (res.ok) {
+        document.getElementById("envKey").value = "";
+        document.getElementById("envVal").value = "";
+        showToast(`Secret ${key} encrypted & saved! Redeploy to apply.`);
+        loadEnvVars();
+      }
+    });
+
+    loadApps();
+  </script>
+</body>
+</html>

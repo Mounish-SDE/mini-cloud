@@ -1,0 +1,17 @@
+﻿# Python & Virtual Environment
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Environment & Secrets
+.env
+*.key
+
+# Dynamic Build Artifacts
+builds/
+
+# IDE & OS
+.vscode/
+.DS_Store
+Thumbs.db

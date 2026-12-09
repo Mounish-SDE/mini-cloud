@@ -1,0 +1,8 @@
+fastapi
+uvicorn
+websockets
+docker
+pydantic
+sqlalchemy
+psycopg[binary]
+cryptography
