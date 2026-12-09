@@ -33,6 +33,8 @@ from observability import get_container_metrics, get_recent_logs, stream_contain
 Base.metadata.create_all(bind=engine)
 with engine.begin() as conn:
     conn.execute(text("ALTER TABLE apps ADD COLUMN IF NOT EXISTS custom_domain VARCHAR UNIQUE;"))
+    conn.execute(text("ALTER TABLE apps ALTER COLUMN created_at SET DEFAULT NOW();"))
+    conn.execute(text("ALTER TABLE apps ALTER COLUMN updated_at SET DEFAULT NOW();"))
 
 app = FastAPI(title="Mini-Render PaaS Control Plane", version="7.0.0")
 
@@ -542,3 +544,5 @@ async def github_webhook(
         port=db_app.port,
     )
     return {"status": "auto_redeployed", "details": result}
+
+
